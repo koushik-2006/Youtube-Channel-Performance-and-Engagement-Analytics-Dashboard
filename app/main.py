@@ -14,7 +14,12 @@ from app.charts import (
     render_views_over_time, 
     render_video_duration_dist, 
     render_engagement_metrics,
-    render_top_videos
+    render_top_videos,
+    render_video_distribution_pie,
+    render_upload_frequency_heatmap,
+    render_view_count_distribution,
+    render_metrics_over_time,
+    render_engagement_funnel
 )
 from app.analytics_queries import (
     get_top_10_videos,
@@ -282,75 +287,141 @@ elif page == "Dashboard (Analytics)":
         # Create a mapping for dropdown
         channel_options = {f"{c['name']} ({c['id']})": c['id'] for c in stored_channels}
         
-        selected_option = st.selectbox("Select a Channel to Analyze", list(channel_options.keys()))
-        selected_channel_id = channel_options[selected_option]
+        selected_options = st.multiselect(
+            "Select Channel(s) to Analyze", 
+            list(channel_options.keys()), 
+            default=[list(channel_options.keys())[0]] if channel_options else None
+        )
         
-        # 2. Load Channel Data
-        channel_data = get_channel_data_from_db(selected_channel_id)
-        video_df = get_videos_dataframe(selected_channel_id)
+        selected_channel_ids = [channel_options[opt] for opt in selected_options]
         
-        if channel_data:
-            # Calculate Advanced Metrics
-            enhanced_df = enhance_video_dataframe(video_df)
-            channel_metrics = get_channel_metrics(channel_data, enhanced_df)
-            avg_duration = get_avg_duration(selected_channel_id)
-            best_day, best_hour = get_optimal_posting_times(enhanced_df)
-
-            # Display Key Metrics
-            col1, col2, col3, col4 = st.columns(4)
-            col1.metric("Subscribers", format_number(channel_data['Subscribers']))
-            col2.metric("Total Views", format_number(channel_data['Total Views']))
-            col3.metric("Video Count", format_number(channel_data['Total Videos']))
-            col4.metric("Avg Duration", f"{avg_duration} sec")
-            
-            col1, col2, col3, col4 = st.columns(4)
-            col1.metric("Avg Views/Video", format_number(channel_metrics.get("Avg Views per Video", 0)))
-            col2.metric("Views per Sub", f"{channel_metrics.get('Views per Subscriber', 0):.2f}")
-            col3.metric("Optimal Day", best_day)
-            col4.metric("Optimal Hour", f"{best_hour}:00" if best_hour != "N/A" else "N/A")
-
-            st.markdown("---")
-            
-            # 3. Charts
-            if not video_df.empty:
-                tab1, tab2, tab3, tab4 = st.tabs(["🚀 Overview", "📊 Engagement", "⏱️ Content Strategy", "🏆 Top Content"])
-                
-                with tab1:
-                    st.header("Views Over Time")
-                    st.plotly_chart(render_views_over_time(video_df), use_container_width=True)
-                    
-                    st.header("Monthly Upload Trends")
-                    freq_df = get_posting_frequency(selected_channel_id)
-                    if not freq_df.empty:
-                        fig = px.bar(freq_df, x='Month', y='Videos', title="Videos per Month")
-                        st.plotly_chart(fig, use_container_width=True)
-                    
-                with tab2:
-                    st.header("Engagement Analysis")
-                    st.plotly_chart(render_engagement_metrics(video_df), use_container_width=True)
-                    
-                    st.header("Engagement Rate Distribution")
-                    if 'Engagement Rate (%)' in enhanced_df.columns:
-                        fig_eng = px.histogram(enhanced_df, x="Engagement Rate (%)", nbins=20, title="Distribution of Engagement Rates")
-                        st.plotly_chart(fig_eng, use_container_width=True)
-                    
-                with tab3:
-                    st.header("Video Duration Distribution")
-                    st.plotly_chart(render_video_duration_dist(video_df), use_container_width=True)
-                    
-                    st.header("Best Posting Times")
-                    st.info(f"Based on your data, the best time to post is on **{best_day}** around **{best_hour}:00**.")
-                    
-                with tab4:
-                    st.header("Top 10 Most Viewed Videos")
-                    top_videos_df = get_top_10_videos(selected_channel_id)
-                    st.dataframe(top_videos_df, use_container_width=True)
-                    
-                    st.header("Highest Engagement Videos")
-                    top_eng_df = get_engagement_rate_videos(selected_channel_id).head(10)
-                    st.dataframe(top_eng_df, use_container_width=True)
-
-            else:
-                st.info("No video data available for this channel yet.")
+        if not selected_channel_ids:
+            st.warning("Please select at least one channel to view analytics.")
         else:
-            st.error("Could not load data for the selected channel.")
+            # 2. Load Channel Data
+            all_channel_data = []
+            all_video_dfs = []
+            
+            for cid in selected_channel_ids:
+                c_data = get_channel_data_from_db(cid)
+                v_df = get_videos_dataframe(cid)
+                
+                if c_data:
+                    c_data['Channel ID'] = cid
+                    all_channel_data.append(c_data)
+                
+                if not v_df.empty:
+                    v_df['Channel ID'] = cid
+                    v_df['Channel Name'] = c_data['Channel Name'] if c_data else "Unknown"
+                    all_video_dfs.append(v_df)
+            
+            if all_channel_data:
+                # Aggregate/Combine Data
+                video_df = pd.concat(all_video_dfs, ignore_index=True) if all_video_dfs else pd.DataFrame()
+                
+                # --- Date filtering ---
+                st.markdown("### 📅 Filter Data by Date Range")
+                
+                if not video_df.empty:
+                    video_df['Published Date'] = pd.to_datetime(video_df['Published Date'])
+                    min_date = video_df['Published Date'].min().date()
+                    max_date = video_df['Published Date'].max().date()
+                    
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        start_date = st.date_input("Start Date", min_date, min_value=min_date, max_value=max_date)
+                    with col2:
+                        end_date = st.date_input("End Date", max_date, min_value=min_date, max_value=max_date)
+                        
+                    # Apply filter
+                    mask = (video_df['Published Date'].dt.date >= start_date) & (video_df['Published Date'].dt.date <= end_date)
+                    video_df = video_df.loc[mask]
+
+                # Calculate Metrics (For the first selected channel to show overview, or an aggregate)
+                # We'll show aggregate metrics for the selection
+                total_subs = sum(c['Subscribers'] for c in all_channel_data)
+                total_views = sum(c['Total Views'] for c in all_channel_data)
+                total_videos = sum(c['Total Videos'] for c in all_channel_data)
+                
+                enhanced_df = enhance_video_dataframe(video_df)
+                
+                # We'll use the first channel's specific properties for optimal posting to keep it simple,
+                # or compute across all if multiselected. enhance_video_dataframe works on the whole df.
+                best_day, best_hour = get_optimal_posting_times(enhanced_df)
+                
+                # Calculate aggregated avg duration
+                avg_duration = enhanced_df['Duration (seconds)'].mean() if not enhanced_df.empty else 0
+                avg_duration_formatted = f"{avg_duration:.2f}"
+
+                # Display Key Metrics
+                st.markdown("### 🔑 Aggregate Metrics")
+                col1, col2, col3, col4 = st.columns(4)
+                col1.metric("Total Subscribers", format_number(total_subs))
+                col2.metric("Total Views", format_number(total_views))
+                col3.metric("Total Video Count", format_number(total_videos))
+                col4.metric("Avg Duration (s)", avg_duration_formatted)
+                
+                col1, col2, col3, col4 = st.columns(4)
+                avg_views_per_video = video_df['Views'].mean() if not video_df.empty else 0
+                views_per_sub = total_views / total_subs if total_subs > 0 else 0
+                col1.metric("Avg Views/Video", format_number(avg_views_per_video))
+                col2.metric("Views per Sub", f"{views_per_sub:.2f}")
+                col3.metric("Optimal Day", best_day)
+                col4.metric("Optimal Hour", f"{best_hour}:00" if best_hour != "N/A" else "N/A")
+
+                st.markdown("---")
+                
+                # 3. Charts
+                if not video_df.empty:
+                    tab1, tab2, tab3, tab4 = st.tabs(["🚀 Overview", "📊 Engagement", "⏱️ Content Strategy", "🏆 Top Content"])
+                    
+                    with tab1:
+                        st.header("Views Over Time")
+                        st.plotly_chart(render_views_over_time(video_df), use_container_width=True)
+                        
+                        col1, col2 = st.columns(2)
+                        with col1:
+                            st.header("Upload Year Distribution")
+                            st.plotly_chart(render_video_distribution_pie(video_df), use_container_width=True)
+                        with col2:
+                            st.header("View Count Distribution")
+                            st.plotly_chart(render_view_count_distribution(video_df), use_container_width=True)
+                        
+                    with tab2:
+                        st.header("Metrics Comparison Over Time")
+                        st.plotly_chart(render_metrics_over_time(video_df), use_container_width=True)
+
+                        st.header("Engagement Analysis")
+                        st.plotly_chart(render_engagement_metrics(video_df), use_container_width=True)
+                        
+                        st.header("Engagement Funnel")
+                        st.plotly_chart(render_engagement_funnel(video_df), use_container_width=True)
+                        
+                        st.header("Engagement Rate Distribution")
+                        if 'Engagement Rate (%)' in enhanced_df.columns:
+                            fig_eng = px.histogram(enhanced_df, x="Engagement Rate (%)", nbins=20, title="Distribution of Engagement Rates")
+                            st.plotly_chart(fig_eng, use_container_width=True)
+                        
+                    with tab3:
+                        st.header("Video Upload Frequency")
+                        st.plotly_chart(render_upload_frequency_heatmap(video_df), use_container_width=True)
+
+                        st.header("Video Duration Distribution")
+                        st.plotly_chart(render_video_duration_dist(video_df), use_container_width=True)
+                        
+                        st.header("Best Posting Times")
+                        st.info(f"Based on your data, the best time to post is on **{best_day}** around **{best_hour}:00**.")
+                        
+                    with tab4:
+                        st.header("Top 10 Most Viewed Videos")
+                        st.plotly_chart(render_top_videos(video_df, metric="Views", top_n=10), use_container_width=True)
+
+                        st.header("Highest Engagement Videos")
+                        # Recalculate top engagement based on current filtered df
+                        top_eng_videos = enhanced_df.sort_values(by="Engagement Rate (%)", ascending=False).head(10)
+                        st.plotly_chart(render_top_videos(top_eng_videos, metric="Engagement Rate (%)", top_n=10), use_container_width=True)
+
+                else:
+                    st.info("No video data available for the selected parameters.")
+            else:
+                st.error("Could not load data for the selected channel(s).")
