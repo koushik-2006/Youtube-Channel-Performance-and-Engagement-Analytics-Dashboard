@@ -5,6 +5,11 @@ from data_processing.channel_extractor import extract_channel_data
 from data_processing.video_extractor import get_channel_videos
 from datetime import datetime
 import pandas as pd
+import logging
+
+# Configure logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
 def get_db_session():
     """
@@ -66,8 +71,13 @@ def upsert_channel(session: Session, channel_data: dict, channel_id: str):
         )
         session.add(new_channel)
         print(f"Inserted new channel: {channel_data.get('Channel Name')}")
-    
-    session.commit()
+    try:
+        session.commit()
+        logger.info(f"Successfully upserted channel: {channel_data.get('Channel Name')}")
+    except Exception as e:
+        session.rollback()
+        logger.error(f"Error upserting channel {channel_id}: {str(e)}")
+        raise e
 
 def insert_video_data(session: Session, video_df: pd.DataFrame, channel_id: str):
     """
@@ -123,8 +133,14 @@ def insert_video_data(session: Session, video_df: pd.DataFrame, channel_id: str)
             session.add(new_video)
             # print(f"Inserted video: {video_id}") # Verbose
             
-    session.commit()
-    print(f"Processed {len(video_df)} videos for channel {channel_id}.")
+    try:
+        session.commit()
+        logger.info(f"Processed {len(video_df)} videos for channel {channel_id}.")
+    except Exception as e:
+        session.rollback()
+        logger.error(f"Error inserting video data for channel {channel_id}: {str(e)}")
+        raise e
+    
     return len(video_df)
 
 def store_channel_data(channel_id: str):

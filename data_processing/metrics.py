@@ -3,7 +3,15 @@ from datetime import datetime
 
 def calculate_engagement_rate(views, likes, comments):
     """
-    Calculates engagement rate percentage: ((Likes + Comments) / Views) * 100
+    Calculates the engagement rate percentage.
+    
+    Args:
+        views (int): Number of views.
+        likes (int): Number of likes.
+        comments (int): Number of comments.
+        
+    Returns:
+        float: Calculated engagement rate ((Likes + Comments) / Views) * 100.
     """
     if views == 0:
         return 0.0
@@ -48,15 +56,13 @@ def enhance_video_dataframe(video_df):
     if video_df.empty:
         return video_df
     
-    # Engagement Rate
-    video_df['Engagement Rate (%)'] = video_df.apply(
-        lambda x: calculate_engagement_rate(x['Views'], x['Likes'], x['Comments']), axis=1
-    )
+    # Engagement Rate (Vectorized)
+    video_df['Engagement Rate (%)'] = ((video_df['Likes'] + video_df['Comments']) / video_df['Views'].replace(0, 1)) * 100
     
-    # Performance Score
-    video_df['Performance Score'] = video_df.apply(calculate_content_performance_score, axis=1)
+    # Performance Score (Vectorized: (Views * 1) + (Likes * 5) + (Comments * 10))
+    video_df['Performance Score'] = video_df['Views'] + (video_df['Likes'] * 5) + (video_df['Comments'] * 10)
     
-    # Date transforms
+    # Date transforms (Vectorized)
     if 'Published Date' in video_df.columns:
         video_df['Published Date'] = pd.to_datetime(video_df['Published Date'])
         video_df['Day of Week'] = video_df['Published Date'].dt.day_name()

@@ -7,7 +7,11 @@ DATABASE_URL = "sqlite:///youtube_analytics.db"
 # Create engine
 engine = create_engine(
     DATABASE_URL,
-    echo=True  # shows SQL queries in terminal (good for learning)
+    echo=False,  # Set to False for production performance
+    pool_size=10,
+    max_overflow=20,
+    pool_timeout=30,
+    pool_recycle=1800
 )
 
 # Session factory

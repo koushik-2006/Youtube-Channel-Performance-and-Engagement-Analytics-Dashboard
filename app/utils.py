@@ -1,4 +1,5 @@
 import pandas as pd
+import streamlit as st
 from sqlalchemy.orm import Session
 from database.db_connection import SessionLocal
 from database.models import Channel, Video
@@ -13,9 +14,13 @@ def get_db_session():
     finally:
         db.close()
 
+@st.cache_data(ttl=600)
 def get_stored_channels():
     """
-    Fetch all channels stored in the database
+    Fetch all channels stored in the database.
+    
+    Returns:
+        list: A list of Channel objects.
     """
     session = SessionLocal()
     try:
@@ -34,9 +39,16 @@ def get_stored_channels():
     finally:
         session.close()
 
+@st.cache_data(ttl=600)
 def get_channel_data_from_db(channel_id):
     """
-    Fetch channel details from the database
+    Fetch channel details from the database.
+    
+    Args:
+        channel_id (str): The YouTube channel ID.
+        
+    Returns:
+        dict: Channel metadata or None if not found.
     """
     session = SessionLocal()
     try:
@@ -59,13 +71,24 @@ def get_channel_data_from_db(channel_id):
     finally:
         session.close()
 
-def get_videos_dataframe(channel_id):
+@st.cache_data(ttl=300)
+def get_videos_dataframe(channel_id, search_term=None):
     """
-    Fetch all videos for a channel and return as a Pandas DataFrame
+    Fetch all videos for a channel and return as a Pandas DataFrame,
+    optionally filtering by search_term.
     """
     session = SessionLocal()
     try:
-        videos = session.query(Video).filter(Video.channel_id == channel_id).all()
+        query = session.query(Video).filter(Video.channel_id == channel_id)
+        
+        if search_term:
+            search_pattern = f"%{search_term}%"
+            query = query.filter(
+                (Video.title.ilike(search_pattern)) | 
+                (Video.description.ilike(search_pattern))
+            )
+            
+        videos = query.all()
         
         if not videos:
             return pd.DataFrame()
@@ -86,5 +109,34 @@ def get_videos_dataframe(channel_id):
     except Exception as e:
         print(f"Error fetching videos: {e}")
         return pd.DataFrame()
+    finally:
+        session.close()
+
+def get_database_averages():
+    """
+    Fetch database-wide averages for benchmarking.
+    """
+    from sqlalchemy import func
+    session = SessionLocal()
+    try:
+        # Calculate averages based on all stored channels
+        res = session.query(
+            func.avg(Channel.subscribers).label('avg_subscribers'),
+            func.avg(Channel.total_views).label('avg_views'),
+            func.avg(Channel.total_videos).label('avg_videos')
+        ).first()
+        
+        # Calculate average views per video across the whole database
+        video_views_res = session.query(func.avg(Video.views).label('avg_video_views')).first()
+        
+        return {
+            "Avg Subscribers": int(res.avg_subscribers) if res.avg_subscribers else 0,
+            "Avg Total Views": int(res.avg_views) if res.avg_views else 0,
+            "Avg Total Videos": int(res.avg_videos) if res.avg_videos else 0,
+            "Avg Views per Video": int(video_views_res.avg_video_views) if video_views_res.avg_video_views else 0
+        }
+    except Exception as e:
+        print(f"Error fetching database averages: {e}")
+        return {}
     finally:
         session.close()

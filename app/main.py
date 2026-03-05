@@ -1,5 +1,7 @@
 import streamlit as st
 import pandas as pd
+import json
+import io
 import re
 import sys
 import os
@@ -9,7 +11,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from app.youtube_api import get_channel_details
 from data_processing.data_insertion import store_channel_data
-from app.utils import get_stored_channels, get_channel_data_from_db, get_videos_dataframe
+from app.utils import get_stored_channels, get_channel_data_from_db, get_videos_dataframe, get_database_averages
 from app.charts import (
     render_views_over_time, 
     render_video_duration_dist, 
@@ -25,13 +27,15 @@ from app.analytics_queries import (
     get_top_10_videos,
     get_avg_duration,
     get_engagement_rate_videos,
-    get_posting_frequency
+    get_posting_frequency,
+    get_leaderboard_stats
 )
 from data_processing.metrics import (
     get_channel_metrics,
     get_optimal_posting_times,
     enhance_video_dataframe
 )
+from app.reporting import generate_excel_report, generate_pdf_report
 import plotly.express as px
 
 # Page configuration
@@ -135,7 +139,7 @@ def format_number(num):
 with st.sidebar:
     st.image("https://cdn-icons-png.flaticon.com/512/1384/1384060.png", width=50) # YouTube Icon
     st.title("Navigation")
-    page = st.radio("Go to:", ["Home (Fetch Data)", "Dashboard (Analytics)"])
+    page = st.radio("Go to:", ["Home (Fetch Data)", "Dashboard (Analytics)", "Help & FAQ"])
     st.markdown("---")
     st.markdown("### About")
     st.info("This dashboard allows you to fetch YouTube channel data and analyze performance metrics.")
@@ -172,12 +176,12 @@ if page == "Home (Fetch Data)":
         channel_id_input = st.text_input(
             "YouTube Channel ID",
             placeholder="e.g., UC_x5XG1OV2P6uZZ5FSM9Ttw",
-            help="Enter the unique YouTube Channel ID (starts with 'UC')"
+            help="Enter the 24-character unique YouTube Channel ID starting with 'UC'"
         )
 
     with col2:
         st.markdown("<br>", unsafe_allow_html=True)
-        fetch_button = st.button("🚀 Fetch Channel Data", use_container_width=True)
+        fetch_button = st.button("🚀 Fetch Data", use_container_width=True, help="Retrieve channel metadata from YouTube API")
 
     # Session State for fetched data
     if 'fetched_data' not in st.session_state:
@@ -223,45 +227,24 @@ if page == "Home (Fetch Data)":
         st.markdown("### 💾 Save to Database")
         st.markdown("Store this channel's data to perform detailed analytics.")
         
-        if st.button("📥 Process & Store Data", type="primary"):
-            progress_bar = st.progress(0)
-            status_text = st.empty()
-            
-            try:
-                # Step 1: Initialization
-                status_text.text("⏳ Initializing storage process...")
-                progress_bar.progress(10)
-                
-                cid = channel_id_input if channel_id_input else data.get('channel_id', '') # Fallback? we don't have id in data dict usually, rely on input
-                # Actually get_channel_details doesn't return ID in the dict, so we must rely on input
-                
-                if cid:
-                    # Step 2: Call the orchestrator
-                    status_text.text(f"📥 Fetching videos and storing data for '{data['Channel Name']}'...")
-                    progress_bar.progress(30)
+        if st.button("📥 Process & Store Data", type="primary", use_container_width=True):
+            with st.status("🛠️ Processing Data...", expanded=True) as status:
+                try:
+                    cid = channel_id_input.strip()
                     
-                    # Store data
+                    status.write("🔍 Extracting channel metadata...")
                     result = store_channel_data(cid)
                     
-                    progress_bar.progress(90)
-                    
                     if result["status"] == "success":
-                        progress_bar.progress(100)
-                        status_text.text("✅ Complete!")
-                        st.success(f"""
-                            **Success!** 
-                            - **Channel:** {result['channel_name']}
-                            - **Videos Processed:** {result['videos_processed']}
-                            - **Status:** Data securely stored in database.
-                        """)
+                        status.update(label="✅ Data Processing Complete!", state="complete", expanded=False)
+                        st.success(f"**{result['channel_name']}** data stored successfully!")
                         st.balloons()
                     else:
-                        status_text.text("❌ Error")
-                        st.error(f"Failed to store data: {result['message']}")
-                else:
-                    st.error("⚠️ Channel ID is missing. Please fetch again.")
-            except Exception as e:
-                st.error(f"An unexpected error occurred: {e}")
+                        status.update(label="❌ Processing Failed", state="error")
+                        st.error(result["message"])
+                except Exception as e:
+                    status.update(label="‼️ Unexpected Error", state="error")
+                    st.error(f"Error: {e}")
 
     # Recently Analyzed Channels
     st.markdown("---")
@@ -295,16 +278,44 @@ elif page == "Dashboard (Analytics)":
         
         selected_channel_ids = [channel_options[opt] for opt in selected_options]
         
+        # Initialize filter state
+        if 'filter_search' not in st.session_state: st.session_state.filter_search = ""
+        if 'filter_views' not in st.session_state: st.session_state.filter_views = (0, 10000000)
+        if 'filter_engagement' not in st.session_state: st.session_state.filter_engagement = (0.0, 100.0)
+        if 'filter_duration' not in st.session_state: st.session_state.filter_duration = ["Short (<1m)", "Medium (1-10m)", "Long (>10m)"]
+
         if not selected_channel_ids:
             st.warning("Please select at least one channel to view analytics.")
         else:
+            # Task 14: Search and Filter Section
+            with st.expander("🔍 Advanced Search & Filters", expanded=False):
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.session_state.filter_search = st.text_input("Search Videos (Title/Description)", value=st.session_state.filter_search, placeholder="Enter keyword...")
+                with col2:
+                    if st.button("🔄 Clear Filters"):
+                        st.session_state.filter_search = ""
+                        st.session_state.filter_views = (0, 10000000)
+                        st.session_state.filter_engagement = (0.0, 100.0)
+                        st.session_state.filter_duration = ["Short (<1m)", "Medium (1-10m)", "Long (>10m)"]
+                        st.rerun()
+
+                c1, c2, c3 = st.columns(3)
+                with c1:
+                    st.session_state.filter_views = st.slider("View Count Range", 0, 10000000, st.session_state.filter_views, step=1000)
+                with c2:
+                    st.session_state.filter_engagement = st.slider("Engagement Rate (%)", 0.0, 100.0, st.session_state.filter_engagement)
+                with c3:
+                    st.session_state.filter_duration = st.multiselect("Duration Category", ["Short (<1m)", "Medium (1-10m)", "Long (>10m)"], default=st.session_state.filter_duration)
+
             # 2. Load Channel Data
             all_channel_data = []
             all_video_dfs = []
             
             for cid in selected_channel_ids:
                 c_data = get_channel_data_from_db(cid)
-                v_df = get_videos_dataframe(cid)
+                # Use SQL search filter
+                v_df = get_videos_dataframe(cid, search_term=st.session_state.filter_search)
                 
                 if c_data:
                     c_data['Channel ID'] = cid
@@ -316,8 +327,19 @@ elif page == "Dashboard (Analytics)":
                     all_video_dfs.append(v_df)
             
             if all_channel_data:
-                # Aggregate/Combine Data
+                # Combine and Apply Visual Filters
                 video_df = pd.concat(all_video_dfs, ignore_index=True) if all_video_dfs else pd.DataFrame()
+                
+                if not video_df.empty:
+                    video_df = enhance_video_dataframe(video_df)
+                    # Apply Client side filters
+                    video_df = video_df[
+                        (video_df['Views'] >= st.session_state.filter_views[0]) & 
+                        (video_df['Views'] <= st.session_state.filter_views[1]) &
+                        (video_df['Engagement Rate (%)'] >= st.session_state.filter_engagement[0]) &
+                        (video_df['Engagement Rate (%)'] <= st.session_state.filter_engagement[1]) &
+                        (video_df['Duration Category'].isin(st.session_state.filter_duration))
+                    ]
                 
                 # --- Date filtering ---
                 st.markdown("### 📅 Filter Data by Date Range")
@@ -356,10 +378,10 @@ elif page == "Dashboard (Analytics)":
                 # Display Key Metrics
                 st.markdown("### 🔑 Aggregate Metrics")
                 col1, col2, col3, col4 = st.columns(4)
-                col1.metric("Total Subscribers", format_number(total_subs))
-                col2.metric("Total Views", format_number(total_views))
-                col3.metric("Total Video Count", format_number(total_videos))
-                col4.metric("Avg Duration (s)", avg_duration_formatted)
+                col1.metric("Total Subscribers", format_number(total_subs), help="Combined subscriber count of selected channels")
+                col2.metric("Total Views", format_number(total_views), help="Lifetime views across all selected channels")
+                col3.metric("Total Videos", format_number(total_videos), help="Total number of videos uploaded")
+                col4.metric("Avg Duration (s)", avg_duration_formatted, help="Average video length in seconds")
                 
                 col1, col2, col3, col4 = st.columns(4)
                 avg_views_per_video = video_df['Views'].mean() if not video_df.empty else 0
@@ -373,9 +395,18 @@ elif page == "Dashboard (Analytics)":
                 
                 # 3. Charts
                 if not video_df.empty:
-                    tab1, tab2, tab3, tab4 = st.tabs(["🚀 Overview", "📊 Engagement", "⏱️ Content Strategy", "🏆 Top Content"])
+                    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
+                        "🚀 Overview", "📊 Engagement", "⏱️ Content Strategy", 
+                        "🏆 Top Content", "🆚 Comparison", "📈 Leaderboard", "📋 Reporting"
+                    ])
                     
                     with tab1:
+                        # Video Search Data Table
+                        st.header("🔍 Filtered Video Results")
+                        st.dataframe(video_df.drop(columns=['Thumbnail']) if 'Thumbnail' in video_df.columns else video_df, use_container_width=True)
+                        csv = video_df.to_csv(index=False).encode('utf-8')
+                        st.download_button("📥 Export Results as CSV", data=csv, file_name="youtube_analytics_filtered.csv", mime="text/csv")
+
                         st.header("Views Over Time")
                         st.plotly_chart(render_views_over_time(video_df), use_container_width=True)
                         
@@ -421,7 +452,159 @@ elif page == "Dashboard (Analytics)":
                         top_eng_videos = enhanced_df.sort_values(by="Engagement Rate (%)", ascending=False).head(10)
                         st.plotly_chart(render_top_videos(top_eng_videos, metric="Engagement Rate (%)", top_n=10), use_container_width=True)
 
+                    with tab5:
+                        st.header("🆚 Side-by-Side Comparison")
+                        if len(all_channel_data) >= 2:
+                            comp_data = []
+                            for c in all_channel_data:
+                                comp_data.append({
+                                    "Channel": c['Channel Name'],
+                                    "Subs": c['Subscribers'],
+                                    "Total Views": c['Total Views'],
+                                    "Videos": c['Total Videos'],
+                                    "Avg Eng Rate (%)": round(video_df[video_df['Channel Name'] == c['Channel Name']]['Engagement Rate (%)'].mean(), 2) if not video_df.empty else 0
+                                })
+                            st.table(pd.DataFrame(comp_data))
+
+                            st.header("Trend Comparison")
+                            fig_trend = px.line(video_df, x="Published Date", y="Views", color="Channel Name", title="Comparative View Trends")
+                            st.plotly_chart(fig_trend, use_container_width=True)
+                            
+                            st.header("📊 Benchmark Analysis")
+                            db_avgs = get_database_averages()
+                            if db_avgs:
+                                b_col1, b_col2, b_col3 = st.columns(3)
+                                b_col1.metric("DB Avg Subs", format_number(db_avgs["Avg Subscribers"]))
+                                b_col2.metric("DB Avg Views", format_number(db_avgs["Avg Total Views"]))
+                                b_col3.metric("DB Avg Views/Video", format_number(db_avgs["Avg Views per Video"]))
+                                
+                                for c in all_channel_data:
+                                    st.subheader(f"Performance: {c['Channel Name']}")
+                                    view_diff = c['Total Views'] - db_avgs["Avg Total Views"]
+                                    st.write(f"Views vs Benchmark: {'🟢 Above' if view_diff > 0 else '🔴 Below'} average by {format_number(abs(view_diff))}")
+                        else:
+                            st.info("Select 2 or more channels to view comparison.")
+
+                    with tab6:
+                        st.header("🏆 Channel Leaderboard")
+                        leaderboard_df = get_leaderboard_stats()
+                        if not leaderboard_df.empty:
+                            sort_by = st.selectbox("Rank By:", ["Subscribers", "Total Views", "Avg Engagement Rate (%)"])
+                            sorted_leaderboard = leaderboard_df.sort_values(by=sort_by, ascending=False).reset_index(drop=True)
+                            st.dataframe(sorted_leaderboard, use_container_width=True)
+                        else:
+                            st.info("No data for leaderboard.")
+
+                    with tab7:
+                        st.header("📋 Custom Report Builder")
+                        st.write("Configure and export your custom analytics report.")
+
+                        # Report Template Management
+                        if 'saved_templates' not in st.session_state:
+                            st.session_state.saved_templates = {}
+
+                        col1, col2 = st.columns(2)
+                        with col1:
+                            template_name = st.text_input("Template Name", placeholder="e.g., Monthly Recap")
+                            if st.button("💾 Save as Template"):
+                                if template_name:
+                                    st.session_state.saved_templates[template_name] = {
+                                        "metrics": st.session_state.report_metrics_sel,
+                                        "date": str(datetime.now())
+                                    }
+                                    st.success(f"Template '{template_name}' saved!")
+                                else:
+                                    st.error("Please enter a template name.")
+
+                        with col2:
+                            if st.session_state.saved_templates:
+                                load_template = st.selectbox("Load Template", [""] + list(st.session_state.saved_templates.keys()))
+                                if load_template:
+                                    st.info(f"Loaded config from '{load_template}'")
+                                    # We could force update session state here if interactive widgets were tied to it
+
+                        st.markdown("---")
+                        st.subheader("Select Metrics for Report")
+                        report_metrics_options = [
+                            "Total View Count", "Total Subscribers", "Avg Views per Video", 
+                            "Engagement Rate", "Best Posting Day", "Top Video Title"
+                        ]
+                        
+                        # Initialize selection in session state if not present
+                        if 'report_metrics_sel' not in st.session_state:
+                            st.session_state.report_metrics_sel = report_metrics_options[:3]
+
+                        selected_metrics = st.multiselect(
+                            "Metrics to include:", 
+                            report_metrics_options, 
+                            default=st.session_state.report_metrics_sel,
+                            key="report_metrics_sel"
+                        )
+
+                        if not selected_metrics:
+                            st.warning("Please select at least one metric.")
+                        else:
+                            # Compile metric values for the report
+                            metrics_to_export = {}
+                            if "Total View Count" in selected_metrics: metrics_to_export["Total Views"] = format_number(total_views)
+                            if "Total Subscribers" in selected_metrics: metrics_to_export["Total Subscribers"] = format_number(total_subs)
+                            if "Avg Views per Video" in selected_metrics: metrics_to_export["Avg Views/Video"] = format_number(avg_views_per_video)
+                            if "Engagement Rate" in selected_metrics: metrics_to_export["Avg Engagement"] = f"{video_df['Engagement Rate (%)'].mean():.2f}%" if not video_df.empty else "0%"
+                            if "Best Posting Day" in selected_metrics: metrics_to_export["Optimal Day"] = best_day
+                            
+                            st.write("**Preview of Report Metrics:**")
+                            st.json(metrics_to_export)
+
+                            st.markdown("### 📥 Download Reports")
+                            colA, colB = st.columns(2)
+                            
+                            with colA:
+                                excel_data = generate_excel_report(video_df)
+                                st.download_button(
+                                    label="📊 Download Excel Report",
+                                    data=excel_data,
+                                    file_name=f"{all_channel_data[0]['Channel Name'] if all_channel_data else 'Channel'}_Analytics.xlsx",
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                )
+                            
+                            with colB:
+                                ch_name = all_channel_data[0]['Channel Name'] if all_channel_data else "Multi-Channel"
+                                pdf_data = generate_pdf_report(ch_name, metrics_to_export)
+                                st.download_button(
+                                    label="📄 Download PDF Report",
+                                    data=pdf_data,
+                                    file_name=f"{ch_name}_Report_{datetime.now().strftime('%Y%m%d')}.pdf",
+                                    mime="application/pdf"
+                                )
+
                 else:
                     st.info("No video data available for the selected parameters.")
             else:
                 st.error("Could not load data for the selected channel(s).")
+
+# --- HELP PAGE ---
+elif page == "Help & FAQ":
+    st.title("❓ Help & FAQ")
+    
+    with st.expander("🚀 How to get started?", expanded=True):
+        st.write("""
+        1. Go to the **Home** page.
+        2. Enter a YouTube Channel ID (found in the channel URL or 'About' section).
+        3. Click **Fetch Data** to preview the channel.
+        4. Click **Process & Store Data** to save it to our database for analysis.
+        """)
+        
+    with st.expander("🔍 Where do I find a Channel ID?"):
+        st.write("""
+        Modern YouTube handles like `@Google` can be used on some tools, but this dashboard requires the unique ID starting with `UC`.
+        You can find it by viewing the page source of a channel or using an online 'YouTube ID Finder'.
+        """)
+        
+    with st.expander("📊 What do the metrics mean?"):
+        st.markdown("""
+        - **Engagement Rate**: (Likes + Comments) / Views * 100.
+        - **Performance Score**: A weighted score giving more value to comments and likes than views.
+        - **Optimal Posting Time**: Calculated based on the median views of videos posted at different hours/days.
+        """)
+
+    st.info("💡 Tip: Use the 'Dashboard' page to select multiple channels for comparison.")

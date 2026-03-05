@@ -3,18 +3,28 @@ from sqlalchemy.orm import Session
 from database.models import Video, Channel
 from database.db_connection import SessionLocal
 import pandas as pd
+import streamlit as st
 
 def get_db_session():
+    """
+    Yields a database session instance.
+    """
     session = SessionLocal()
     try:
-        return session
+        yield session
     finally:
-        session.close() # careful, if we return session we shouldn't close it immediately if we use it outside. 
-        # Actually better to use context manager in the functions themselves.
+        session.close()
 
+@st.cache_data(ttl=300)
 def get_top_10_videos(channel_id: str):
     """
     Returns the top 10 most viewed videos for a given channel.
+    
+    Args:
+        channel_id (str): The YouTube channel ID.
+        
+    Returns:
+        pd.DataFrame: DataFrame containing top 10 videos.
     """
     session = SessionLocal()
     try:
@@ -49,6 +59,7 @@ def get_avg_duration(channel_id: str):
     finally:
         session.close()
 
+@st.cache_data(ttl=300)
 def get_engagement_rate_videos(channel_id: str):
     """
     Calculates engagement rate (likes + comments / views) for each video.
@@ -128,5 +139,46 @@ def get_overall_channel_stats(channel_id: str):
                  "Total Videos": res.total_videos
              }
         return {}
+    finally:
+        session.close()
+
+@st.cache_data(ttl=600)
+def get_leaderboard_stats():
+    """
+    Retrieves comparative statistics for all channels in the database.
+    
+    Returns:
+        pd.DataFrame: A DataFrame with channel names, subscriber counts, total views, 
+                     and average engagement rates, ranked by subscribers.
+    """
+    session = SessionLocal()
+    try:
+        channels = session.query(Channel).all()
+        
+        data = []
+        for c in channels:
+            # We also calculate average engagement per channel by querying videos
+            stats = session.query(
+                func.sum(Video.views).label('total_views'),
+                func.sum(Video.likes).label('total_likes'),
+                func.sum(Video.comments).label('total_comments')
+            ).filter(Video.channel_id == c.channel_id).first()
+            
+            engagement_rate = 0
+            if stats and stats.total_views and stats.total_views > 0:
+                likes = stats.total_likes or 0
+                comments = stats.total_comments or 0
+                engagement_rate = ((likes + comments) / stats.total_views) * 100
+                
+            data.append({
+                "Channel Name": c.channel_name,
+                "Subscribers": c.subscribers,
+                "Total Views": c.total_views,
+                "Total Videos": c.total_videos,
+                "Avg Engagement Rate (%)": round(engagement_rate, 2)
+            })
+            
+        df = pd.DataFrame(data)
+        return df
     finally:
         session.close()
